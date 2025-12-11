@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "895587451654",
+    "project_id": "todolisto-a8155",
+    "storage_bucket": "todolisto-a8155.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:895587451654:android:425d94b449f76c18689487",
+        "android_client_info": {
+          "package_name": "com.lelouchdev.todolisto"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDU3Mkp7-bh2eCCBpHwM2skJ90Err5wrTE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

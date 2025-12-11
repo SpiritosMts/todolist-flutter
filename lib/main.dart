@@ -1,16 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'dart:convert';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
-void main() {
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.dark,
-    ),
-  );
+  try {
+    await Firebase.initializeApp();
+  } catch (e) {
+    debugPrint('Firebase initialization error: $e');
+  }
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent, statusBarIconBrightness: Brightness.dark));
   runApp(const TodoApp());
 }
 
@@ -22,32 +22,12 @@ class Todo {
   DateTime createdAt;
   int priority; // 0: low, 1: medium, 2: high
 
-  Todo({
-    required this.id,
-    required this.title,
-    this.description,
-    this.isCompleted = false,
-    required this.createdAt,
-    this.priority = 1,
-  });
+  Todo({required this.id, required this.title, this.description, this.isCompleted = false, required this.createdAt, this.priority = 1});
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'title': title,
-        'description': description,
-        'isCompleted': isCompleted,
-        'createdAt': createdAt.toIso8601String(),
-        'priority': priority,
-      };
+  Map<String, dynamic> toJson() => {'id': id, 'title': title, 'description': description, 'isCompleted': isCompleted, 'createdAt': createdAt.toIso8601String(), 'priority': priority};
 
-  factory Todo.fromJson(Map<String, dynamic> json) => Todo(
-        id: json['id'],
-        title: json['title'],
-        description: json['description'],
-        isCompleted: json['isCompleted'],
-        createdAt: DateTime.parse(json['createdAt']),
-        priority: json['priority'] ?? 1,
-      );
+  factory Todo.fromJson(Map<String, dynamic> json) =>
+      Todo(id: json['id'], title: json['title'], description: json['description'], isCompleted: json['isCompleted'], createdAt: DateTime.parse(json['createdAt']), priority: json['priority'] ?? 1);
 }
 
 class TodoApp extends StatelessWidget {
@@ -60,18 +40,12 @@ class TodoApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF6366F1),
-          brightness: Brightness.light,
-        ),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6366F1), brightness: Brightness.light),
         fontFamily: 'Roboto',
       ),
       darkTheme: ThemeData(
         useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF6366F1),
-          brightness: Brightness.dark,
-        ),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6366F1), brightness: Brightness.dark),
         fontFamily: 'Roboto',
       ),
       themeMode: ThemeMode.system,
@@ -87,32 +61,41 @@ class TodoHomePage extends StatefulWidget {
   State<TodoHomePage> createState() => _TodoHomePageState();
 }
 
-class _TodoHomePageState extends State<TodoHomePage>
-    with TickerProviderStateMixin {
+class _TodoHomePageState extends State<TodoHomePage> with TickerProviderStateMixin {
   List<Todo> _todos = [];
   int _selectedFilter = 0; // 0: All, 1: Active, 2: Completed
+  final CollectionReference _todosCollection = FirebaseFirestore.instance.collection('todos');
 
   @override
   void initState() {
     super.initState();
-    _loadTodos();
+    _listenToTodos();
   }
 
-  Future<void> _loadTodos() async {
-    final prefs = await SharedPreferences.getInstance();
-    final todosJson = prefs.getString('todos');
-    if (todosJson != null) {
-      final List<dynamic> decoded = jsonDecode(todosJson);
-      setState(() {
-        _todos = decoded.map((e) => Todo.fromJson(e)).toList();
-      });
-    }
-  }
-
-  Future<void> _saveTodos() async {
-    final prefs = await SharedPreferences.getInstance();
-    final todosJson = jsonEncode(_todos.map((e) => e.toJson()).toList());
-    await prefs.setString('todos', todosJson);
+  void _listenToTodos() {
+    _todosCollection
+        .orderBy('createdAt', descending: true)
+        .snapshots()
+        .listen(
+          (snapshot) {
+            setState(() {
+              _todos = snapshot.docs.map((doc) {
+                final data = doc.data() as Map<String, dynamic>;
+                return Todo(
+                  id: doc.id,
+                  title: data['title'] ?? '',
+                  description: data['description'],
+                  isCompleted: data['isCompleted'] ?? false,
+                  createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+                  priority: data['priority'] ?? 1,
+                );
+              }).toList();
+            });
+          },
+          onError: (error) {
+            debugPrint('Firestore error: $error');
+          },
+        );
   }
 
   List<Todo> get _filteredTodos {
@@ -126,49 +109,23 @@ class _TodoHomePageState extends State<TodoHomePage>
     }
   }
 
-  void _addTodo(String title, String? description, int priority) {
-    setState(() {
-      _todos.insert(
-        0,
-        Todo(
-          id: DateTime.now().millisecondsSinceEpoch.toString(),
-          title: title,
-          description: description,
-          createdAt: DateTime.now(),
-          priority: priority,
-        ),
-      );
-    });
-    _saveTodos();
+  Future<void> _addTodo(String title, String? description, int priority) async {
+    await _todosCollection.add({'title': title, 'description': description, 'isCompleted': false, 'createdAt': FieldValue.serverTimestamp(), 'priority': priority});
   }
 
-  void _toggleTodo(String id) {
-    setState(() {
-      final index = _todos.indexWhere((t) => t.id == id);
-      if (index != -1) {
-        _todos[index].isCompleted = !_todos[index].isCompleted;
-      }
-    });
-    _saveTodos();
+  Future<void> _toggleTodo(String id) async {
+    final index = _todos.indexWhere((t) => t.id == id);
+    if (index != -1) {
+      await _todosCollection.doc(id).update({'isCompleted': !_todos[index].isCompleted});
+    }
   }
 
-  void _deleteTodo(String id) {
-    setState(() {
-      _todos.removeWhere((t) => t.id == id);
-    });
-    _saveTodos();
+  Future<void> _deleteTodo(String id) async {
+    await _todosCollection.doc(id).delete();
   }
 
-  void _editTodo(String id, String title, String? description, int priority) {
-    setState(() {
-      final index = _todos.indexWhere((t) => t.id == id);
-      if (index != -1) {
-        _todos[index].title = title;
-        _todos[index].description = description;
-        _todos[index].priority = priority;
-      }
-    });
-    _saveTodos();
+  Future<void> _editTodo(String id, String title, String? description, int priority) async {
+    await _todosCollection.doc(id).update({'title': title, 'description': description, 'priority': priority});
   }
 
   void _showAddTodoSheet() {
@@ -176,9 +133,7 @@ class _TodoHomePageState extends State<TodoHomePage>
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (context) => TodoFormSheet(
-        onSave: _addTodo,
-      ),
+      builder: (context) => TodoFormSheet(onSave: _addTodo),
     );
   }
 
@@ -244,28 +199,15 @@ class _TodoHomePageState extends State<TodoHomePage>
                         children: [
                           Text(
                             'My Tasks',
-                            style: theme.textTheme.headlineLarge?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              color: theme.colorScheme.onSurface,
-                            ),
+                            style: theme.textTheme.headlineLarge?.copyWith(fontWeight: FontWeight.bold, color: theme.colorScheme.onSurface),
                           ),
                           const SizedBox(height: 4),
-                          Text(
-                            '$completedCount of $totalCount completed',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
+                          Text('$completedCount of $totalCount completed', style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
                         ],
                       ),
                       Container(
                         decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [
-                              theme.colorScheme.primary,
-                              theme.colorScheme.secondary,
-                            ],
-                          ),
+                          gradient: LinearGradient(colors: [theme.colorScheme.primary, theme.colorScheme.secondary]),
                           borderRadius: BorderRadius.circular(16),
                         ),
                         child: IconButton(
@@ -286,11 +228,8 @@ class _TodoHomePageState extends State<TodoHomePage>
                           child: LinearProgressIndicator(
                             value: completedCount / totalCount,
                             minHeight: 8,
-                            backgroundColor:
-                                theme.colorScheme.surfaceContainerHighest,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              theme.colorScheme.primary,
-                            ),
+                            backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                            valueColor: AlwaysStoppedAnimation<Color>(theme.colorScheme.primary),
                           ),
                         ),
                         const SizedBox(height: 16),
@@ -300,13 +239,7 @@ class _TodoHomePageState extends State<TodoHomePage>
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
-                      children: [
-                        _buildFilterChip('All', 0, theme),
-                        const SizedBox(width: 8),
-                        _buildFilterChip('Active', 1, theme),
-                        const SizedBox(width: 8),
-                        _buildFilterChip('Completed', 2, theme),
-                      ],
+                      children: [_buildFilterChip('All', 0, theme), const SizedBox(width: 8), _buildFilterChip('Active', 1, theme), const SizedBox(width: 8), _buildFilterChip('Completed', 2, theme)],
                     ),
                   ),
                 ],
@@ -328,12 +261,7 @@ class _TodoHomePageState extends State<TodoHomePage>
           ],
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _showAddTodoSheet,
-        icon: const Icon(Icons.add),
-        label: const Text('Add Task'),
-        elevation: 4,
-      ),
+      floatingActionButton: FloatingActionButton.extended(onPressed: _showAddTodoSheet, icon: const Icon(Icons.add), label: const Text('Add Task'), elevation: 4),
     );
   }
 
@@ -351,12 +279,7 @@ class _TodoHomePageState extends State<TodoHomePage>
         },
         backgroundColor: theme.colorScheme.surfaceContainerHighest,
         selectedColor: theme.colorScheme.primaryContainer,
-        labelStyle: TextStyle(
-          color: isSelected
-              ? theme.colorScheme.onPrimaryContainer
-              : theme.colorScheme.onSurfaceVariant,
-          fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
-        ),
+        labelStyle: TextStyle(color: isSelected ? theme.colorScheme.onPrimaryContainer : theme.colorScheme.onSurfaceVariant, fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal),
         side: BorderSide.none,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       ),
@@ -385,18 +308,12 @@ class _TodoHomePageState extends State<TodoHomePage>
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(
-            icon,
-            size: 80,
-            color: theme.colorScheme.primary.withOpacity(0.3),
-          ),
+          Icon(icon, size: 80, color: theme.colorScheme.primary.withOpacity(0.3)),
           const SizedBox(height: 16),
           Text(
             message,
             textAlign: TextAlign.center,
-            style: theme.textTheme.bodyLarge?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
+            style: theme.textTheme.bodyLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant),
           ),
         ],
       ),
@@ -410,10 +327,7 @@ class _TodoHomePageState extends State<TodoHomePage>
       onDismissed: (_) => _deleteTodo(todo.id),
       background: Container(
         margin: const EdgeInsets.symmetric(vertical: 6),
-        decoration: BoxDecoration(
-          color: Colors.red.shade400,
-          borderRadius: BorderRadius.circular(16),
-        ),
+        decoration: BoxDecoration(color: Colors.red.shade400, borderRadius: BorderRadius.circular(16)),
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 24),
         child: const Icon(Icons.delete_outline, color: Colors.white, size: 28),
@@ -424,17 +338,9 @@ class _TodoHomePageState extends State<TodoHomePage>
           duration: const Duration(milliseconds: 300),
           margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
           decoration: BoxDecoration(
-            color: todo.isCompleted
-                ? theme.colorScheme.surfaceContainerHighest.withOpacity(0.5)
-                : theme.colorScheme.surfaceContainerHighest,
+            color: todo.isCompleted ? theme.colorScheme.surfaceContainerHighest.withOpacity(0.5) : theme.colorScheme.surfaceContainerHighest,
             borderRadius: BorderRadius.circular(16),
-            boxShadow: [
-              BoxShadow(
-                color: theme.colorScheme.shadow.withOpacity(0.05),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
-              ),
-            ],
+            boxShadow: [BoxShadow(color: theme.colorScheme.shadow.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, 4))],
           ),
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -449,20 +355,10 @@ class _TodoHomePageState extends State<TodoHomePage>
                     height: 28,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: todo.isCompleted
-                          ? theme.colorScheme.primary
-                          : Colors.transparent,
-                      border: Border.all(
-                        color: todo.isCompleted
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.outline,
-                        width: 2,
-                      ),
+                      color: todo.isCompleted ? theme.colorScheme.primary : Colors.transparent,
+                      border: Border.all(color: todo.isCompleted ? theme.colorScheme.primary : theme.colorScheme.outline, width: 2),
                     ),
-                    child: todo.isCompleted
-                        ? const Icon(Icons.check,
-                            size: 18, color: Colors.white)
-                        : null,
+                    child: todo.isCompleted ? const Icon(Icons.check, size: 18, color: Colors.white) : null,
                   ),
                 ),
                 const SizedBox(width: 16),
@@ -478,59 +374,32 @@ class _TodoHomePageState extends State<TodoHomePage>
                               todo.title,
                               style: theme.textTheme.titleMedium?.copyWith(
                                 fontWeight: FontWeight.w600,
-                                decoration: todo.isCompleted
-                                    ? TextDecoration.lineThrough
-                                    : null,
-                                color: todo.isCompleted
-                                    ? theme.colorScheme.onSurfaceVariant
-                                    : theme.colorScheme.onSurface,
+                                decoration: todo.isCompleted ? TextDecoration.lineThrough : null,
+                                color: todo.isCompleted ? theme.colorScheme.onSurfaceVariant : theme.colorScheme.onSurface,
                               ),
                             ),
                           ),
                           Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color:
-                                  _getPriorityColor(todo.priority).withOpacity(0.15),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(color: _getPriorityColor(todo.priority).withOpacity(0.15), borderRadius: BorderRadius.circular(8)),
                             child: Text(
                               _getPriorityLabel(todo.priority),
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: _getPriorityColor(todo.priority),
-                              ),
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: _getPriorityColor(todo.priority)),
                             ),
                           ),
                         ],
                       ),
-                      if (todo.description != null &&
-                          todo.description!.isNotEmpty) ...[
+                      if (todo.description != null && todo.description!.isNotEmpty) ...[
                         const SizedBox(height: 6),
                         Text(
                           todo.description!,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                            decoration: todo.isCompleted
-                                ? TextDecoration.lineThrough
-                                : null,
-                          ),
+                          style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant, decoration: todo.isCompleted ? TextDecoration.lineThrough : null),
                         ),
                       ],
                       const SizedBox(height: 8),
-                      Text(
-                        _formatDate(todo.createdAt),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant
-                              .withOpacity(0.7),
-                        ),
-                      ),
+                      Text(_formatDate(todo.createdAt), style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant.withOpacity(0.7))),
                     ],
                   ),
                 ),
@@ -568,11 +437,7 @@ class TodoFormSheet extends StatefulWidget {
   final Todo? todo;
   final Function(String title, String? description, int priority) onSave;
 
-  const TodoFormSheet({
-    super.key,
-    this.todo,
-    required this.onSave,
-  });
+  const TodoFormSheet({super.key, this.todo, required this.onSave});
 
   @override
   State<TodoFormSheet> createState() => _TodoFormSheetState();
@@ -587,8 +452,7 @@ class _TodoFormSheetState extends State<TodoFormSheet> {
   void initState() {
     super.initState();
     _titleController = TextEditingController(text: widget.todo?.title ?? '');
-    _descriptionController =
-        TextEditingController(text: widget.todo?.description ?? '');
+    _descriptionController = TextEditingController(text: widget.todo?.description ?? '');
     _selectedPriority = widget.todo?.priority ?? 1;
   }
 
@@ -605,21 +469,13 @@ class _TodoFormSheetState extends State<TodoFormSheet> {
         SnackBar(
           content: const Text('Please enter a task title'),
           behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         ),
       );
       return;
     }
 
-    widget.onSave(
-      _titleController.text.trim(),
-      _descriptionController.text.trim().isEmpty
-          ? null
-          : _descriptionController.text.trim(),
-      _selectedPriority,
-    );
+    widget.onSave(_titleController.text.trim(), _descriptionController.text.trim().isEmpty ? null : _descriptionController.text.trim(), _selectedPriority);
     Navigator.pop(context);
   }
 
@@ -645,20 +501,12 @@ class _TodoFormSheetState extends State<TodoFormSheet> {
               child: Container(
                 width: 40,
                 height: 4,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.onSurfaceVariant.withOpacity(0.3),
-                  borderRadius: BorderRadius.circular(2),
-                ),
+                decoration: BoxDecoration(color: theme.colorScheme.onSurfaceVariant.withOpacity(0.3), borderRadius: BorderRadius.circular(2)),
               ),
             ),
             const SizedBox(height: 24),
             // Title
-            Text(
-              widget.todo == null ? 'New Task' : 'Edit Task',
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            Text(widget.todo == null ? 'New Task' : 'Edit Task', style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
             const SizedBox(height: 24),
             // Title input
             TextField(
@@ -670,16 +518,10 @@ class _TodoFormSheetState extends State<TodoFormSheet> {
                 hintText: 'What needs to be done?',
                 filled: true,
                 fillColor: theme.colorScheme.surfaceContainerHighest,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(
-                    color: theme.colorScheme.primary,
-                    width: 2,
-                  ),
+                  borderSide: BorderSide(color: theme.colorScheme.primary, width: 2),
                 ),
               ),
             ),
@@ -694,27 +536,16 @@ class _TodoFormSheetState extends State<TodoFormSheet> {
                 hintText: 'Add more details...',
                 filled: true,
                 fillColor: theme.colorScheme.surfaceContainerHighest,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(
-                    color: theme.colorScheme.primary,
-                    width: 2,
-                  ),
+                  borderSide: BorderSide(color: theme.colorScheme.primary, width: 2),
                 ),
               ),
             ),
             const SizedBox(height: 24),
             // Priority selector
-            Text(
-              'Priority',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
+            Text('Priority', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
             const SizedBox(height: 12),
             Row(
               children: [
@@ -732,18 +563,8 @@ class _TodoFormSheetState extends State<TodoFormSheet> {
               height: 56,
               child: FilledButton(
                 onPressed: _handleSave,
-                style: FilledButton.styleFrom(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                ),
-                child: Text(
-                  widget.todo == null ? 'Add Task' : 'Save Changes',
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                style: FilledButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
+                child: Text(widget.todo == null ? 'Add Task' : 'Save Changes', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
               ),
             ),
             const SizedBox(height: 16),
@@ -753,8 +574,7 @@ class _TodoFormSheetState extends State<TodoFormSheet> {
     );
   }
 
-  Widget _buildPriorityOption(
-      int priority, String label, Color color, ThemeData theme) {
+  Widget _buildPriorityOption(int priority, String label, Color color, ThemeData theme) {
     final isSelected = _selectedPriority == priority;
     return Expanded(
       child: GestureDetector(
@@ -769,10 +589,7 @@ class _TodoFormSheetState extends State<TodoFormSheet> {
           decoration: BoxDecoration(
             color: isSelected ? color.withOpacity(0.15) : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isSelected ? color : theme.colorScheme.outline,
-              width: isSelected ? 2 : 1,
-            ),
+            border: Border.all(color: isSelected ? color : theme.colorScheme.outline, width: isSelected ? 2 : 1),
           ),
           child: Column(
             children: [
@@ -780,20 +597,15 @@ class _TodoFormSheetState extends State<TodoFormSheet> {
                 priority == 0
                     ? Icons.arrow_downward
                     : priority == 2
-                        ? Icons.arrow_upward
-                        : Icons.remove,
+                    ? Icons.arrow_upward
+                    : Icons.remove,
                 color: isSelected ? color : theme.colorScheme.onSurfaceVariant,
                 size: 20,
               ),
               const SizedBox(height: 4),
               Text(
                 label,
-                style: TextStyle(
-                  color:
-                      isSelected ? color : theme.colorScheme.onSurfaceVariant,
-                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
-                  fontSize: 13,
-                ),
+                style: TextStyle(color: isSelected ? color : theme.colorScheme.onSurfaceVariant, fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal, fontSize: 13),
               ),
             ],
           ),
